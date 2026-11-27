@@ -23,7 +23,9 @@ function nextLinkOf(data: { "odata.nextLink"?: string }): string | null {
  */
 export async function fetchSapPayments() {
   const dates = getTargetDates();
-  const filterStr = dates.map((d) => `DocDate eq '${d}'`).join(" or ");
+  // Rango continuo (las fechas son consecutivas): una condicion por cada dia
+  // haria la URL demasiado larga.
+  const filterStr = `DocDate ge '${dates[0]}' and DocDate le '${dates[dates.length - 1]}'`;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let sapPayments: any[] = [];

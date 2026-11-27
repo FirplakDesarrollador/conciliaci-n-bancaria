@@ -10,9 +10,12 @@ const HOLIDAYS = [
 
 /**
  * Fechas (YYYY-MM-DD, zona Bogota) que se consultan en SAP para el cruce
- * diario: desde 15 dias antes del inicio de la semana/puente hasta hoy.
- * Usada tanto por el dashboard (page.tsx) como por el cron de auto-sync,
- * para que ambos consulten exactamente la misma ventana.
+ * diario: desde el primer dia del mes en que caia "hace 15 dias" hasta hoy
+ * (en la primera quincena incluye el mes anterior completo). Un recibo puede
+ * crearse hoy con fecha de principios de mes (83850: creado despues del 20 de
+ * noviembre con fecha 1 de noviembre); con una ventana de solo 15 dias nunca
+ * entraba al cruce. Usada tanto por el dashboard (page.tsx) como por el cron
+ * de auto-sync, para que ambos consulten exactamente la misma ventana.
  */
 export function getTargetDates(): string[] {
   const now = new Date();
@@ -33,8 +36,11 @@ export function getTargetDates(): string[] {
     minOffset = -4;
   }
 
-  for (let offset = minOffset - 15; offset <= 0; offset++) {
-    dates.push(getBogotaDate(offset));
+  const monthStart = getBogotaDate(minOffset - 15).slice(0, 8) + "01";
+  for (let offset = 0; offset >= -75; offset--) {
+    const date = getBogotaDate(offset);
+    if (date < monthStart) break;
+    dates.unshift(date);
   }
 
   return dates;
