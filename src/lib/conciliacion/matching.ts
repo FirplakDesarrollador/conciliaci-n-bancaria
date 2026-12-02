@@ -31,7 +31,7 @@ export function findCandidates(
   // sameMonth evita que un documento de un mes ya cerrado se cruce contra un
   // movimiento del mes siguiente/anterior, incluso vía el desempate por
   // "valor único" que de otra forma ignora la distancia en días.
-  const sameValue = pool.filter(
+  let sameValue = pool.filter(
     (d) =>
       !d.used &&
       d.tipo === tipo &&
@@ -40,6 +40,12 @@ export function findCandidates(
       sameMonth(d.date, fecha)
   );
   if (sameValue.length === 0) return [[], null];
+  // Si algun documento coincide EXACTO en valor (al centavo) y otros solo
+  // dentro de la tolerancia, el exacto es el candidato: dos recibos de
+  // $402.570 y $402.571 contra dos movimientos de esos mismos valores quedaban
+  // empatados y ninguno se descargaba (84131 / 84143).
+  const exactos = sameValue.filter((d) => Math.abs(d.value - valor) < 0.005);
+  if (exactos.length > 0 && exactos.length < sameValue.length) sameValue = exactos;
 
   if (sameValue.length === 1) {
     const diff = Math.abs(daysBetween(sameValue[0].date, fecha));
