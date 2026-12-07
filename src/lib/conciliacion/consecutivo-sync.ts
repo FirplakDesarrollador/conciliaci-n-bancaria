@@ -124,22 +124,45 @@ async function readUsedValues(itemId: string, sheet: string): Promise<Cell[][]> 
 }
 
 /**
- * Archivos ya existentes (creados antes de que el control llevara el codigo del
- * socio de negocios): inserta la columna en su lugar, desplazando a la derecha
- * lo que ya hay, para no perder filas, colores ni marcas manuales.
+ * Asegura los titulos de columna (fila 1) de una hoja existente. Cubre dos
+ * casos: archivos con el formato anterior (sin el codigo del socio de
+ * negocios: se inserta la columna, desplazando lo que ya hay, sin perder
+ * filas, colores ni marcas) y hojas que quedaron sin titulos porque una
+ * corrida creo la hoja pero no alcanzo a escribirlos.
  */
-async function ensureCodigoColumn(itemId: string, sheet: string, colIdx0: number): Promise<void> {
-  const res = await workbookCall(itemId, "GET", `${sheetUrl(sheet)}/range(address='A1:L1')?$select=values`);
-  if (!res.ok) throw new Error(`No se pudo leer el encabezado de ${sheet} (HTTP ${res.status})`);
-  const header = ((await res.json()).values?.[0] ?? []) as Cell[];
-  if (String(header[colIdx0] ?? "") === CODIGO_HEADER) return;
-  if (header.some((h) => String(h) === CODIGO_HEADER)) return; // ya existe en otra posicion
-  const col = colLetter(colIdx0 + 1);
-  const ins = await workbookCall(itemId, "POST", `${sheetUrl(sheet)}/range(address='${col}:${col}')/insert`, { shift: "Right" });
-  if (!ins.ok) throw new Error(`No se pudo insertar la columna en ${sheet} (HTTP ${ins.status}): ${await ins.text()}`);
-  await workbookCall(itemId, "PATCH", `${sheetUrl(sheet)}/range(address='${col}1')`, { values: [[CODIGO_HEADER]] });
-  await workbookCall(itemId, "PATCH", `${sheetUrl(sheet)}/range(address='${col}:${col}')/format`, { columnWidth: 24 * 6 });
+async function ensureHeader(itemId: string, sheet: string, header: string[], widths: number[]): Promise<void> {
+  const last = colLetter(header.length);
+  const read = async () => {
+    const res = await workbookCall(itemId, "GET", `${sheetUrl(sheet)}/range(address='A1:${last}1')?$select=values`);
+    if (!res.ok) throw new Error(`No se pudo leer el encabezado de ${sheet} (HTTP ${res.status})`);
+    return ((await res.json()).values?.[0] ?? []) as Cell[];
+  };
+  const current = await read();
+  if (header.every((h, i) => String(current[i] ?? "") === h)) return;
+  // Una fila 1 con un numero de documento es un dato, no titulos: no se toca.
+  if (typeof current[0] === "number") return;
+
+  const codeIdx = header.indexOf(CODIGO_HEADER);
+  if (String(current[codeIdx] ?? "") === "Valor") {
+    const col = colLetter(codeIdx + 1);
+    const ins = await workbookCall(itemId, "POST", `${sheetUrl(sheet)}/range(address='${col}:${col}')/insert`, { shift: "Right" });
+    if (!ins.ok) throw new Error(`No se pudo insertar la columna en ${sheet} (HTTP ${ins.status}): ${await ins.text()}`);
+  }
+  await writeHeader(itemId, sheet, header, widths);
   await new Promise((r) => setTimeout(r, 15000)); // lectura posterior a la escritura
+}
+
+/** Escribe de inmediato los titulos, en negrita, con anchos y la fila 1 fija. */
+async function writeHeader(itemId: string, sheet: string, header: string[], widths: number[]): Promise<void> {
+  const range = `${sheetUrl(sheet)}/range(address='A1:${colLetter(header.length)}1')`;
+  const res = await workbookCall(itemId, "PATCH", range, { values: [header] });
+  if (!res.ok) throw new Error(`No se pudieron escribir los titulos de ${sheet} (HTTP ${res.status})`);
+  await workbookCall(itemId, "PATCH", `${range}/format/font`, { bold: true });
+  for (let i = 0; i < widths.length; i++) {
+    const col = colLetter(i + 1);
+    await workbookCall(itemId, "PATCH", `${sheetUrl(sheet)}/range(address='${col}:${col}')/format`, { columnWidth: widths[i] * 6 });
+  }
+  await workbookCall(itemId, "POST", `${sheetUrl(sheet)}/freezePanes/freezeRows`, { count: 1 });
 }
 
 /**
@@ -176,17 +199,13 @@ export async function syncConsecutivoFile(
     const r = await workbookCall(itemId, "POST", "/worksheets/add", { name: name.slice(0, 31) });
     if (!r.ok) throw new Error(`No se pudo crear la hoja ${name}: ${await r.text()}`);
     existing.add(name);
-    patches.push({ relUrl: `${sheetUrl(name)}/range(address='A1:${colLetter(header.length)}1')`, body: { values: [header] } });
-    patches.push({ relUrl: `${sheetUrl(name)}/range(address='A1:${colLetter(header.length)}1')/format/font`, body: { bold: true } });
-    widths.forEach((w, i) => {
-      patches.push({ relUrl: `${sheetUrl(name)}/range(address='${colLetter(i + 1)}:${colLetter(i + 1)}')/format`, body: { columnWidth: w * 6 } });
-    });
+    await writeHeader(itemId, name, header, widths);
   };
 
   // Hojas de detalle
   for (const sh of sheets) {
     if (!existing.has(sh.name)) await createSheet(sh.name, COLUMNS, WIDTHS);
-    else await ensureCodigoColumn(itemId, sh.name, 5);
+    else await ensureHeader(itemId, sh.name, COLUMNS, WIDTHS);
     const values = await readUsedValues(itemId, sh.name);
     const rowOf = new Map<number, number>(); // # documento -> fila (1-based)
     values.forEach((row, i) => { if (i > 0 && typeof row[0] === "number") rowOf.set(row[0], i + 1); });
@@ -214,7 +233,7 @@ export async function syncConsecutivoFile(
   // Inconsistencias: se actualizan las existentes (hoja + documento) con su
   // estado actual y se agregan las nuevas; no se borra ninguna fila.
   if (!existing.has("Inconsistencias")) await createSheet("Inconsistencias", ["Hoja", ...COLUMNS], [30, ...WIDTHS]);
-  else await ensureCodigoColumn(itemId, "Inconsistencias", 6);
+  else await ensureHeader(itemId, "Inconsistencias", ["Hoja", ...COLUMNS], [30, ...WIDTHS]);
   const incValues = await readUsedValues(itemId, "Inconsistencias");
   const incRow = new Map<string, number>();
   incValues.forEach((row, i) => { if (i > 0) incRow.set(`${row[0]}|${row[1]}`, i + 1); });
