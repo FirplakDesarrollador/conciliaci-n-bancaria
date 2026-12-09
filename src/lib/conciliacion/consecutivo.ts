@@ -109,6 +109,20 @@ interface Loc {
   grupo: boolean;
   /** detalle del movimiento en el banco (para comparar el tercero) */
   refText: string;
+  value: number;
+  tipo: "IN" | "OUT";
+  date: string;
+}
+
+/** Abono del banco que devuelve un pago enviado (ACH/CENIT rechazado). */
+interface Rechazo {
+  bankKey: string;
+  sheet: string;
+  row: number;
+  date: string;
+  value: number;
+  nit: string | null;
+  detalle: string;
 }
 
 interface BankIndex {
@@ -116,6 +130,8 @@ interface BankIndex {
   byDoc: Map<string, Loc[]>;
   /** llaves de ACCOUNT_MAP cuyo archivo del ano se pudo leer */
   available: Set<string>;
+  /** abonos de rechazo de pagos (ACH/CENIT) en los bancos */
+  rechazos: Rechazo[];
 }
 
 function bankFileForYear(file: string, year: number): string {
@@ -125,6 +141,7 @@ function bankFileForYear(file: string, year: number): string {
 async function buildBankIndex(year: number): Promise<BankIndex> {
   const byDoc = new Map<string, Loc[]>();
   const available = new Set<string>();
+  const rechazos: Rechazo[] = [];
   const folder = folderPathForYear(year);
 
   await Promise.all(
@@ -148,18 +165,27 @@ async function buildBankIndex(year: number): Promise<BankIndex> {
         for (const mv of READERS[cfg.format](ws, found.headers, found.headerRow)) {
           if (seenRows.has(mv.row)) continue;
           seenRows.add(mv.row);
+          // "CR. RECHAZO ACH/CENIT ENVIADO A: <NIT> <referencia> <motivo>": el banco
+          // devuelve un pago que no pudo abonar al proveedor.
+          if (mv.tipo === "IN" && /RECHAZO/.test(mv.refText) && /ENVIADO A/.test(mv.refText)) {
+            rechazos.push({
+              bankKey, sheet: ws.name, row: mv.row, date: mv.date.toISOString().slice(0, 10), value: mv.value,
+              nit: mv.refText.match(/ENVIADO A:?\s*(\d{6,})/)?.[1] ?? null,
+              detalle: mv.refText.replace(/MEDIOS ELECTR[ÓO]NICOS/g, "").replace(/\s+/g, " ").trim().slice(0, 150),
+            });
+          }
           if (mv.docValue === null || mv.docValue === undefined || mv.docValue === "") continue;
           const nums = (String(mv.docValue).match(/\d+/g) ?? []).filter((n) => n.length >= 5);
           for (const num of nums) {
             if (!byDoc.has(num)) byDoc.set(num, []);
-            byDoc.get(num)!.push({ bankKey, sheet: ws.name, row: mv.row, grupo: nums.length > 1, refText: mv.refText });
+            byDoc.get(num)!.push({ bankKey, sheet: ws.name, row: mv.row, grupo: nums.length > 1, refText: mv.refText, value: mv.value, tipo: mv.tipo, date: mv.date.toISOString().slice(0, 10) });
           }
         }
       }
     })
   );
 
-  return { byDoc, available };
+  return { byDoc, available, rechazos };
 }
 
 function accountKeyOf(code?: string | null): string | undefined {
@@ -196,6 +222,7 @@ export const PROBLEMAS = new Set([
   "VARIAS FILAS",
   "CANCELADO AUN DESCARGADO",
   "TERCERO FIDUCIA INCONSISTENTE",
+  "PAGO RECHAZADO POR EL BANCO",
 ]);
 
 interface Validacion {
@@ -316,6 +343,26 @@ function validarTerceroFiducia(d: RawDoc, locs: Loc[]): string[] {
   return obs;
 }
 
+/**
+ * Un pago efectuado que el banco rechazo: el debito esta descargado contra el
+ * documento (mismo NIT del proveedor en el detalle) y despues el banco abona
+ * "CR. RECHAZO ACH/CENIT ENVIADO A <NIT>" por el mismo valor. El proveedor no
+ * recibio el dinero y el pago debe rehacerse.
+ */
+function rechazosDe(d: RawDoc, locs: Loc[], index: BankIndex): Rechazo[] {
+  const out = new Map<string, Rechazo>();
+  for (const l of locs) {
+    if (l.tipo !== "OUT") continue;
+    for (const r of index.rechazos) {
+      if (r.bankKey !== l.bankKey || !r.nit || !l.refText.includes(r.nit)) continue;
+      if (Math.abs(r.value - l.value) > 1) continue;
+      if (r.date < l.date) continue;
+      out.set(`${r.sheet}!${r.row}`, r);
+    }
+  }
+  return [...out.values()];
+}
+
 // ---------------------------------------------------------------------------
 // Consecutivo + nombres de banco
 // ---------------------------------------------------------------------------
@@ -419,6 +466,14 @@ function buildSeriesRows(docs: RawDoc[], extraNames: Map<string, string>, index:
       if (obsF.length > 0) {
         if (v.conciliacion === "Descargado") v.conciliacion = "TERCERO FIDUCIA INCONSISTENTE";
         v.observacion = [v.observacion, ...obsF].filter(Boolean).join(" ");
+      }
+    }
+    if (d.Cancelled !== "tYES") {
+      const rech = rechazosDe(d, index.byDoc.get(String(n)) ?? [], index);
+      if (rech.length > 0) {
+        v.conciliacion = "PAGO RECHAZADO POR EL BANCO";
+        const det = rech.map((r) => `${r.bankKey} ${r.sheet} fila ${r.row} (${r.date}): ${r.detalle}`).join(" | ");
+        v.observacion = [v.observacion, `El banco rechazo el pago y devolvio el valor (${rech.length} rechazo${rech.length > 1 ? "s" : ""}). ${det}`].filter(Boolean).join(" ");
       }
     }
     // Traslado entre cuentas propias cuya otra pata es Miami (venta de dolares)
