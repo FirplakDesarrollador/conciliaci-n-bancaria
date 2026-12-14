@@ -3,7 +3,7 @@ import ExcelJS from "exceljs";
 import { sapClient } from "@/lib/sap/service-layer";
 import { downloadDriveFile, folderPathForYear } from "@/lib/graph/sharepoint";
 import { ACCOUNT_MAP, MANUAL_CUENTA_OVERRIDES, MIAMI_ACCOUNT, TRANSFER_ACCOUNT_NAMES } from "./config";
-import { findHeaderRowAndCols, READERS, REQUIRED_HEADERS_HINT } from "./readers";
+import { findHeaderRowAndCols, fixCompensacionDates, READERS, REQUIRED_HEADERS_HINT } from "./readers";
 import { FIDUCIA_TERCEROS, fiduciaCodeForBankText } from "./utils";
 
 // En 2026 el control arranca en octubre (decision del usuario, 2026-10-01:
@@ -157,6 +157,7 @@ async function buildBankIndex(year: number): Promise<BankIndex> {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await wb.xlsx.load(buffer as any);
       available.add(bankKey);
+      fixCompensacionDates(wb, cfg.format !== "compensacion");
 
       for (const ws of wb.worksheets) {
         const found = findHeaderRowAndCols(ws, REQUIRED_HEADERS_HINT[cfg.format]);

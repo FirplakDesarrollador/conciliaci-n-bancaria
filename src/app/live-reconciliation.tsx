@@ -139,9 +139,8 @@ export default async function LiveReconciliation({
       if (!configEntry) return;
 
       const format = configEntry.format;
-      if (format === "compensacion") {
-        fixCompensacionDates(wb);
-      }
+      // Fechas con dia y mes invertidos al cargar el extracto.
+      fixCompensacionDates(wb, format !== "compensacion");
 
       const reader = READERS[format];
       const hint = REQUIRED_HEADERS_HINT[format];

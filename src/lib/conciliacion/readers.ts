@@ -313,10 +313,14 @@ const SHEET_MONTHS = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JU
  * ningun movimiento de octubre cruzaba con SAP. Si la hoja no es un mes, se
  * conserva el comportamiento anterior.
  */
-export function fixCompensacionDates(wb: ExcelJS.Workbook): number {
+export function fixCompensacionDates(wb: ExcelJS.Workbook, soloHojasDeMes = false): number {
   let nFixed = 0;
   wb.eachSheet((ws) => {
     const sheetMonth = SHEET_MONTHS.indexOf(ws.name.trim().toUpperCase()) + 1; // 0 si no es un mes
+    // En los demas bancos solo se corrige en hojas de mes: el intercambio se
+    // hace unicamente si deja la fecha dentro del mes de la hoja (Sudameris
+    // DICIEMBRE: extractos del 11 de diciembre quedaron como 12 de noviembre).
+    if (soloHojasDeMes && !sheetMonth) return;
     for (let r = 1; r <= ws.rowCount; r++) {
       const row = ws.getRow(r);
       for (let c = 1; c <= 2; c++) {

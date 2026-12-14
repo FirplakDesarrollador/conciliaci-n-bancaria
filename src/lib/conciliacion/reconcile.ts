@@ -93,9 +93,8 @@ export async function reconcileDocs(pool: SapDoc[], bankBuffers: Map<string, Buf
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await wb.xlsx.load(buffer as any);
 
-    if (fmt === "compensacion") {
-      fixCompensacionDates(wb);
-    }
+    // Fechas con dia y mes invertidos al cargar el extracto.
+    fixCompensacionDates(wb, fmt !== "compensacion");
 
     const reader = READERS[fmt];
     const hint = REQUIRED_HEADERS_HINT[fmt];
