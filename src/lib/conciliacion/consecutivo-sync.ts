@@ -207,6 +207,25 @@ export async function syncConsecutivoFile(
     if (!existing.has(sh.name)) await createSheet(sh.name, COLUMNS, WIDTHS);
     else await ensureHeader(itemId, sh.name, COLUMNS, WIDTHS);
     const values = await readUsedValues(itemId, sh.name);
+    // Un documento nuevo con numero menor al ultimo de la hoja (creado despues
+    // con fecha anterior) se inserta en su lugar, no al final: si no, el
+    // consecutivo se ve con saltos. Se insertan de mayor a menor para que las
+    // posiciones ya calculadas sigan siendo validas.
+    const numeroEn = (row: Cell[]) => (typeof row[0] === "number" ? row[0] : null);
+    const presentes = new Set(values.map(numeroEn).filter((n): n is number => n !== null));
+    const intercalar = sh.rows.filter((r) => !presentes.has(r.docNum)).sort((a, b) => b.docNum - a.docNum);
+    for (const r of intercalar) {
+      const idx = values.findIndex((row, i) => i > 0 && (numeroEn(row) ?? 0) > r.docNum);
+      if (idx === -1) continue; // va al final
+      const fila = idx + 1;
+      const ins = await workbookCall(itemId, "POST", `${sheetUrl(sh.name)}/range(address='${fila}:${fila}')/insert`, { shift: "Down" });
+      if (!ins.ok) throw new Error(`No se pudo insertar una fila en ${sh.name} (HTTP ${ins.status}): ${await ins.text()}`);
+      const v = rowValues(r);
+      const put = await workbookCall(itemId, "PATCH", `${sheetUrl(sh.name)}/range(address='A${fila}:J${fila}')`, { values: [asText(v, 2)] });
+      if (!put.ok) throw new Error(`No se pudo escribir la fila insertada en ${sh.name} (HTTP ${put.status})`);
+      values.splice(idx, 0, v);
+      nuevas++;
+    }
     const rowOf = new Map<number, number>(); // # documento -> fila (1-based)
     values.forEach((row, i) => { if (i > 0 && typeof row[0] === "number") rowOf.set(row[0], i + 1); });
     let next = Math.max(values.length, 1) + 1;

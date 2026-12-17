@@ -439,6 +439,12 @@ function buildSeriesRows(docs: RawDoc[], extraNames: Map<string, string>, index:
 
   const rows: KeyedRow[] = [];
   let lastKey = monthKeyOf(byDocNum.get(min)!.DocDate);
+  const ordenados = [...nums].sort((a, b) => a - b);
+  const confirmaMes = (n: number, mes: string): boolean => {
+    const i = ordenados.indexOf(n);
+    const siguientes = ordenados.slice(i + 1, i + 6).map((x) => monthKeyOf(byDocNum.get(x)!.DocDate));
+    return siguientes.filter((k) => k >= mes).length * 2 >= siguientes.length;
+  };
   for (let n = min; n <= max; n++) {
     const d = byDocNum.get(n);
     if (!d) {
@@ -449,8 +455,15 @@ function buildSeriesRows(docs: RawDoc[], extraNames: Map<string, string>, index:
     // pasado) queda en la hoja que le corresponde por su numero, para que el
     // consecutivo de cada hoja este completo, y se anota donde se descargo.
     const fechaSap = d.DocDate.slice(0, 10);
-    const retroactivo = fechaSap < fromDate;
-    if (!retroactivo) lastKey = monthKeyOf(d.DocDate);
+    // Tambien es retroactivo el que trae fecha de un mes anterior al de los
+    // numeros que lo preceden (84264/84265: numerados en diciembre con fecha
+    // 30 de noviembre): va en la hoja de su numero, para que no queden saltos.
+    const mes = monthKeyOf(d.DocDate);
+    const fueraDePeriodo = fechaSap < fromDate;
+    const retroactivo = fueraDePeriodo || mes < lastKey;
+    // La hoja solo avanza de mes si los numeros siguientes lo confirman: un
+    // unico documento con fecha adelantada no arrastra a los demas.
+    if (!retroactivo && (mes === lastKey || confirmaMes(n, mes))) lastKey = mes;
     // La cuenta de compensacion Miami opera en USD: sus movimientos de banco
     // estan en dolares, asi que el documento se muestra en esa moneda
     // (TransferSum de SAP viene en pesos a la tasa del documento).
@@ -485,7 +498,7 @@ function buildSeriesRows(docs: RawDoc[], extraNames: Map<string, string>, index:
     if (retroactivo) {
       const hojas = [...new Set((index.byDoc.get(String(n)) ?? []).map((l) => l.sheet))];
       const nota =
-        `Documento con fecha SAP ${fechaSap} (anterior al periodo de control), creado dentro del periodo.` +
+        `Documento con fecha SAP ${fechaSap} (${fueraDePeriodo ? "anterior al periodo de control" : "de un mes anterior"}), relacionado aqui por su consecutivo.` +
         (hojas.length > 0 ? ` Descargado en ${hojas.join(" / ")}.` : "");
       v.observacion = v.observacion ? `${nota} ${v.observacion}` : nota;
     }
